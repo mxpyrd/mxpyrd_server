@@ -3,7 +3,7 @@
 # Usage: ./build.sh [version]
 set -euo pipefail
 cd "$(dirname "$0")"
-VER=${1:-1.0.0}
+VER=${1:-1.2.0}
 OUT=dist
 rm -rf "$OUT"
 mkdir -p "$OUT"
