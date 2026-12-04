@@ -68,7 +68,7 @@ func main() {
 	maxRelays := flag.Int("max-relays", -1, "同时中转的会话上限，0 为不限")
 	pairTimeout := flag.Duration("pair-timeout", 0, "等待被控端响应连接请求的时间")
 	quiet := flag.Bool("quiet", false, "不输出连接日志")
-	role := flag.String("role", "", "角色：all / id / relay")
+	role := flag.String("role", "", "角色：all / id / relay / web")
 	showVersion := flag.Bool("version", false, "显示版本")
 	exportWeb := flag.String("export-web", "", "把网页控制的页面文件导出到这个目录后退出（网页放到别处时用，改其中 gateway.js 的网关地址）")
 	listIDs := flag.Bool("ids", false, "列出已分配的 ID 后退出")
@@ -181,6 +181,8 @@ func main() {
 	var reg *registry.Registry
 	var bal *balance.Balancer
 	switch cfg.Role {
+	case conf.RoleWeb:
+		// gateway only: no ID database, no relay
 	case conf.RoleRelay:
 		srv.RelayOnly = true
 		srv.RelaySecret = []byte(cfg.Secret)
@@ -224,6 +226,12 @@ func main() {
 			}
 		}
 		return
+	}
+
+	if cfg.Role == conf.RoleWeb {
+		logger.Printf("mxpyrd-server %s role=web (browser gateway only, config %s)", version, orDefault(path, "none"))
+		gw := newWeb(cfg, "", logger)
+		logger.Fatalf("[web]: %v", gw.ListenAndServe())
 	}
 
 	ln, err := net.Listen("tcp", cfg.Listen)
@@ -319,26 +327,51 @@ func capOf(max int) string {
 	return fmt.Sprint(max)
 }
 
-// startWeb runs the browser controller ([web]) beside the ID service. It
-// reaches hosts through this very process, as a desktop viewer would.
+// startWeb runs the browser controller ([web]) beside the ID service.
 func startWeb(cfg conf.Config, scheme string, logger *log.Logger) {
-	_, port, err := net.SplitHostPort(cfg.Listen)
-	if err != nil {
-		logger.Fatalf("[web]: cannot read port of listen %q: %v", cfg.Listen, err)
+	gw := newWeb(cfg, scheme, logger)
+	go func() {
+		if err := gw.ListenAndServe(); err != nil {
+			logger.Fatalf("[web]: %v", err)
+		}
+	}()
+}
+
+// newWeb builds the gateway. With [web] server empty it reaches hosts through
+// this very process, as a desktop viewer would; otherwise through that server.
+func newWeb(cfg conf.Config, scheme string, logger *log.Logger) *web.Gateway {
+	server, key, insecure := cfg.WebServer, cfg.WebAccessKey, cfg.WebInsecureTLS
+	if server == "" && cfg.Role != conf.RoleWeb {
+		_, port, err := net.SplitHostPort(cfg.Listen)
+		if err != nil {
+			logger.Fatalf("[web]: cannot read port of listen %q: %v", cfg.Listen, err)
+		}
+		server = net.JoinHostPort("127.0.0.1", port)
+		if scheme == "tls" {
+			server = "tls://" + server
+		}
+		if key == "" {
+			key = cfg.AccessKey
+		}
+		insecure = true // our own listener on loopback
 	}
-	server := net.JoinHostPort("127.0.0.1", port)
-	if scheme == "tls" {
-		server = "tls://" + server
+	if server != "" {
+		logger.Printf("web: hosts are reached through %s", server)
+	}
+	if cfg.WebUserServer {
+		logger.Printf("web: pages may use their own server (user_server = true)")
 	}
 	dir := filepath.Dir(cfg.DataFile)
-	gw := web.New(web.Options{
+	return web.New(web.Options{
 		Listen:       cfg.WebListen,
 		CertFile:     cfg.WebTLSCert,
 		KeyFile:      cfg.WebTLSKey,
 		CertDir:      dir,
 		Server:       server,
-		InsecureTLS:  true, // our own listener on loopback
-		AccessKey:    cfg.AccessKey,
+		InsecureTLS:  insecure,
+		AccessKey:    key,
+		UserServer:   cfg.WebUserServer,
+		UserInsecure: cfg.WebInsecureTLS,
 		Token:        cfg.WebToken,
 		AllowLAN:     cfg.WebAllowLAN,
 		P2P:          cfg.WebP2P,
@@ -350,9 +383,4 @@ func startWeb(cfg conf.Config, scheme string, logger *log.Logger) {
 		Version:      version,
 		Logf:         logger.Printf,
 	})
-	go func() {
-		if err := gw.ListenAndServe(); err != nil {
-			logger.Fatalf("[web]: %v", err)
-		}
-	}()
 }

@@ -18,6 +18,7 @@ const (
 	RoleAll   Role = "all"   // ID + signalling + relay in one process (the classic mxpyrd-relay)
 	RoleID    Role = "id"    // ID + signalling; sessions are relayed on [relay] nodes
 	RoleRelay Role = "relay" // relay node only
+	RoleWeb   Role = "web"   // browser gateway only ([web]); hosts are found on another server
 )
 
 // Config is the whole server configuration.
@@ -60,6 +61,11 @@ type Config struct {
 	WebP2PTimeout  time.Duration
 	WebOrigins     []string
 	WebPage        bool
+	// v1.4: which ID/relay server the gateway uses. Empty = this process.
+	WebServer      string
+	WebAccessKey   string
+	WebUserServer  bool // the page may name its own server + access key
+	WebInsecureTLS bool // do not verify tls:// certificates of those servers
 }
 
 // DefaultWebSTUN: public STUN servers the gateway asks for its own public
@@ -82,6 +88,7 @@ func Default() Config {
 		WebSTUN:        DefaultWebSTUN,
 		WebP2PTimeout:  6 * time.Second,
 		WebPage:        true,
+		WebInsecureTLS: true,
 	}
 }
 
@@ -227,6 +234,14 @@ func (c *Config) set(section, k, v string) error {
 		c.WebOrigins = SplitList(v)
 	case "web.page":
 		c.WebPage, err = b()
+	case "web.server":
+		c.WebServer = v
+	case "web.access_key":
+		c.WebAccessKey = v
+	case "web.user_server":
+		c.WebUserServer, err = b()
+	case "web.insecure_tls":
+		c.WebInsecureTLS, err = b()
 	default:
 		return fmt.Errorf("未知的配置项")
 	}
@@ -262,9 +277,17 @@ func (c Config) RelayHere() bool {
 // Validate checks values that would only fail later.
 func (c Config) Validate() error {
 	switch c.Role {
-	case RoleAll, RoleID, RoleRelay:
+	case RoleAll, RoleID, RoleRelay, RoleWeb:
 	default:
-		return fmt.Errorf("role 只能是 all / id / relay，当前为 %q", c.Role)
+		return fmt.Errorf("role 只能是 all / id / relay / web，当前为 %q", c.Role)
+	}
+	if c.Role == RoleWeb {
+		if !c.WebEnable {
+			return fmt.Errorf("role = web 只跑网页网关，需要 [web] enable = true")
+		}
+		if c.WebServer == "" && !c.WebUserServer {
+			return fmt.Errorf("role = web 时本机没有 ID 服务，请在 [web] server 填一台服务器，或设 user_server = true 让网页自己填")
+		}
 	}
 	switch c.Self {
 	case "auto", "true", "false":
@@ -306,7 +329,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("[web] max_sessions 不能为负数")
 		}
 	}
-	if c.DataFile == "" && c.Role != RoleRelay {
+	if c.DataFile == "" && c.Role != RoleRelay && c.Role != RoleWeb {
 		return fmt.Errorf("[id] data_file 不能为空")
 	}
 	return nil

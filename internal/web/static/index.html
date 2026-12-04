@@ -90,6 +90,16 @@
       <input id="pw" type="password" autocomplete="off">
       <button type="button" class="eye" id="pwEye" title="显示" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>
     </div>
+    <div id="serverRow" hidden>
+      <label for="server">中继服务器</label>
+      <input id="server" spellcheck="false" autocomplete="off">
+      <label for="skey">服务器密钥</label>
+      <div class="field">
+        <input id="skey" type="password" autocomplete="off" spellcheck="false" placeholder="服务器没设密钥就留空">
+        <button type="button" class="eye" id="skeyEye" title="显示" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>
+      </div>
+      <div class="hint" id="serverHint">与被控端「设置 → 网络」里的服务器一致</div>
+    </div>
     <div id="tokenRow">
       <label for="token">配对凭据</label>
       <div class="field">

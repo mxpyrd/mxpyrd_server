@@ -15,6 +15,7 @@ tls_key =
 ;   all   = ID + 信令 + 中转（默认，单台服务器就用这个）
 ;   id    = 只做 ID 和信令，需要中转的会话分给 [relay] nodes 里负载最低的节点（类似 RustDesk 的 hbbs）
 ;   relay = 只做中转节点（类似 hbbr），必须配置与 ID 服务器相同的 secret
+;   web   = 只跑网页网关（v1.4 起），不做 ID 和中转；被控端在 [web] server 那台或访客自己填的服务器上
 role = all
 ; true 时不输出每个连接的日志
 quiet = false
@@ -87,3 +88,14 @@ stun = stun.miwifi.com:3478, stun.chat.bilibili.com:3478
 allow_origins =
 ; false = 网关不提供页面，只提供连接（网页只放在别处时用）
 page = true
+; —— 网关连哪台服务器（v1.4 起）——
+; 网关去哪台 ID/中继服务器找被控端。留空 = 本机（role = all / id）。
+; 填别的服务器时写 主机:端口 或 tls://主机:端口，access_key 填那台服务器的密钥。
+server =
+access_key =
+; true = 网页上显示「中继服务器」「服务器密钥」，访客可以连他们自己的服务器
+; （配对凭据也要自己填）。地址必须是公网（allow_lan = true 时可填内网），每个访客每分钟最多 10 次。
+; 注意：访客的服务器密钥会经过本网关；画面和密码仍是端到端加密，网关看不到。
+user_server = false
+; 连 tls:// 服务器时不校验证书（自签名证书也能用）。false = 必须是受信任证书。
+insecure_tls = true

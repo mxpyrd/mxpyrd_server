@@ -48,11 +48,16 @@ type Options struct {
 	CertFile string // PEM; empty = self-signed in CertDir
 	KeyFile  string
 	CertDir  string
-	// Server is where the gateway reaches the ID service: this process
-	// ("127.0.0.1:9528" or "tls://127.0.0.1:9528").
+	// Server is where the gateway reaches the ID service by default: this
+	// process ("127.0.0.1:9528"), or another server ("tls://rd.example.com:9528").
+	// Empty: the page must name one (UserServer).
 	Server      string
 	InsecureTLS bool
 	AccessKey   string
+	// UserServer lets the page name its own server and access key, so one
+	// gateway (and one page) serves people with their own relays.
+	UserServer   bool
+	UserInsecure bool // skip certificate checks for those tls:// servers
 	// Token is the default 配对凭据 for devices on this server; the page may
 	// send its own.
 	Token string
@@ -80,6 +85,7 @@ type Gateway struct {
 	opts   Options
 	active atomic.Int32
 	mu     sync.Mutex
+	dials  map[string][]time.Time // per client IP, user servers only
 }
 
 // New checks the options.
@@ -128,6 +134,9 @@ func (g *Gateway) Handler() http.Handler {
 			"version":  g.opts.Version,
 			"hasToken": g.opts.Token != "",
 			"allowLAN": g.opts.AllowLAN,
+			// v1.4: the page may name its own server; hasServer = a default exists
+			"userServer": g.opts.UserServer,
+			"hasServer":  g.opts.Server != "",
 		})
 	})
 	mux.Handle("/ws", websocket.Server{Handler: g.serveWS, Handshake: g.checkOrigin})
@@ -204,6 +213,9 @@ type request struct {
 	ID    string `json:"id"`
 	Token string `json:"token"`
 	Addr  string `json:"addr"`
+	// v1.4 (user_server): the page's own ID server and its access key
+	Server string `json:"server"`
+	Key    string `json:"key"`
 }
 
 type reply struct {
@@ -271,7 +283,7 @@ func (g *Gateway) serveWS(ws *websocket.Conn) {
 			}
 		}
 	}()
-	conn, via, err := g.dial(ctx, req, func(s string) { sendJSON(ws, reply{Stage: s}) })
+	conn, via, err := g.dial(ctx, req, clientIP(peer), func(s string) { sendJSON(ws, reply{Stage: s}) })
 	cancel()
 	<-gone
 	if err == nil && pageGone {
@@ -280,13 +292,13 @@ func (g *Gateway) serveWS(ws *websocket.Conn) {
 	}
 	if err != nil {
 		if !pageGone {
-			g.opts.Logf("web: %s -> %s%s failed: %v", peer, req.ID, req.Addr, err)
+			g.opts.Logf("web: %s -> %s%s%s failed: %v", peer, req.ID, req.Addr, atServer(req.Server), err)
 			sendJSON(ws, reply{Err: err.Error()})
 		}
 		return
 	}
 	defer conn.Close()
-	g.opts.Logf("web: %s -> %s%s via %s", peer, req.ID, req.Addr, via)
+	g.opts.Logf("web: %s -> %s%s%s via %s", peer, req.ID, req.Addr, atServer(req.Server), via)
 	if !sendJSON(ws, reply{OK: true, Via: via}) {
 		return
 	}
@@ -326,12 +338,102 @@ func (g *Gateway) serveWS(ws *websocket.Conn) {
 	g.opts.Logf("web: %s closed", peer)
 }
 
+func atServer(s string) string {
+	if s = strings.TrimSpace(s); s == "" {
+		return ""
+	}
+	if len(s) > 80 {
+		s = s[:80]
+	}
+	return " @" + strconv.Quote(s)
+}
+
 func sendJSON(ws *websocket.Conn, r reply) bool {
 	b, _ := json.Marshal(r)
 	return websocket.Message.Send(ws, string(b)) == nil
 }
 
-func (g *Gateway) dial(ctx context.Context, req request, stage func(string)) (io.ReadWriteCloser, string, error) {
+func clientIP(remote string) string {
+	if h, _, err := net.SplitHostPort(remote); err == nil {
+		return h
+	}
+	return remote
+}
+
+// allowDial limits how often one client may make the gateway dial servers
+// it names, so the gateway is no use for scanning.
+func (g *Gateway) allowDial(ip string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.dials == nil {
+		g.dials = map[string][]time.Time{}
+	}
+	now := time.Now()
+	var keep []time.Time
+	for _, t := range g.dials[ip] {
+		if now.Sub(t) < time.Minute {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) >= 10 {
+		g.dials[ip] = keep
+		return false
+	}
+	g.dials[ip] = append(keep, now)
+	if len(g.dials) > 4096 { // forget idle clients
+		for k, v := range g.dials {
+			if len(v) == 0 || now.Sub(v[len(v)-1]) > time.Minute {
+				delete(g.dials, k)
+			}
+		}
+	}
+	return true
+}
+
+// userServer checks a server the page named: "host[:port]" or
+// "tls://host[:port]" (port 9528 by default). Every address it resolves to
+// must be public, or private with allow_lan; loopback, link-local (cloud
+// metadata) and unspecified addresses are always refused.
+func (g *Gateway) userServer(ctx context.Context, s string) (string, error) {
+	s = strings.TrimSpace(s)
+	prefix := ""
+	if low := strings.ToLower(s); strings.HasPrefix(low, "tls://") {
+		prefix, s = "tls://", s[6:]
+	} else if strings.HasPrefix(low, "tcp://") {
+		s = s[6:]
+	}
+	s = strings.TrimRight(s, "/")
+	host, port := s, "9528"
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		host, port = h, p
+	} else if strings.Count(s, ":") > 1 { // bare IPv6
+		host = strings.Trim(s, "[]")
+	}
+	if host == "" || strings.ContainsAny(host, "/?#@ ") {
+		return "", fmt.Errorf("中继服务器地址不对：%q（例如 rd.example.com:9528）", s)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n <= 0 || n > 65535 {
+		return "", fmt.Errorf("中继服务器端口不对：%q", port)
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(rctx, host)
+	if err != nil || len(ips) == 0 {
+		return "", fmt.Errorf("找不到中继服务器 %s", host)
+	}
+	for _, a := range ips {
+		ip := a.IP
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return "", fmt.Errorf("中继服务器 %s 指向本机或保留地址，不允许", host)
+		}
+		if ip.IsPrivate() && !g.opts.AllowLAN {
+			return "", fmt.Errorf("中继服务器 %s 是内网地址，这个网关没有开放（allow_lan）", host)
+		}
+	}
+	return prefix + net.JoinHostPort(host, port), nil
+}
+
+func (g *Gateway) dial(ctx context.Context, req request, ip string, stage func(string)) (io.ReadWriteCloser, string, error) {
 	if req.Addr != "" {
 		if !g.opts.AllowLAN {
 			return nil, "", errors.New("这台服务器没有开放局域网 IP 直连，请用 ID 连接")
@@ -358,8 +460,29 @@ func (g *Gateway) dial(ctx context.Context, req request, stage func(string)) (io
 	if token == "" {
 		token = g.opts.Token
 	}
-	if token == "" {
+	if token == "" && strings.TrimSpace(req.Server) == "" {
 		return nil, "", errors.New("请填写配对凭据（与被控端设置一致）")
+	}
+	server, key, insecure, custom := g.opts.Server, g.opts.AccessKey, g.opts.InsecureTLS, false
+	if strings.TrimSpace(req.Server) != "" {
+		if !g.opts.UserServer {
+			return nil, "", errors.New("这个网关只连自己的服务器，不能填别的中继服务器")
+		}
+		if !g.allowDial(ip) {
+			return nil, "", errors.New("连接太频繁，请一分钟后再试")
+		}
+		s, err := g.userServer(ctx, req.Server)
+		if err != nil {
+			return nil, "", err
+		}
+		server, key, insecure, custom = s, strings.TrimSpace(req.Key), g.opts.UserInsecure, true
+		token = req.Token // the gateway's default token belongs to its own server
+		if token == "" {
+			return nil, "", errors.New("用自己的中继服务器时，请填写配对凭据（与被控端设置一致）")
+		}
+	}
+	if server == "" {
+		return nil, "", errors.New("请填写中继服务器（被控端「设置 → 网络」里的服务器地址）")
 	}
 	mode := transport.ModeRelay
 	if g.opts.P2P {
@@ -369,11 +492,11 @@ func (g *Gateway) dial(ctx context.Context, req request, stage func(string)) (io
 		Mode:        mode,
 		STUN:        g.opts.STUN,
 		P2PTimeout:  g.opts.P2PTimeout,
-		Server:      g.opts.Server,
+		Server:      server,
 		Room:        id,
 		Token:       token,
-		AccessKey:   g.opts.AccessKey,
-		InsecureTLS: g.opts.InsecureTLS,
+		AccessKey:   key,
+		InsecureTLS: insecure,
 		OnStage:     stage,
 	}
 	if err := cfg.Validate(); err != nil {
@@ -385,6 +508,9 @@ func (g *Gateway) dial(ctx context.Context, req request, stage func(string)) (io
 	}
 	if c.Path() == "p2p" {
 		return c, "P2P 直连", nil
+	}
+	if custom {
+		return c, "服务器中转（" + strings.TrimPrefix(server, "tls://") + "）", nil
 	}
 	return c, "服务器中转", nil
 }

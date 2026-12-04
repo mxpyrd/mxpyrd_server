@@ -10,7 +10,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('mxpyrd.' + k, v); } catch {} },
 };
 
-let cfg = { hasToken: false, allowLAN: false, version: '' };
+let cfg = { hasToken: false, allowLAN: false, userServer: false, hasServer: true, version: '' };
 
 // Gateway: the page may be hosted anywhere (gateway.js names the gateway),
 // or served by the gateway itself (empty: same address as the page).
@@ -28,11 +28,13 @@ function recentList() {
   try { const v = JSON.parse(store.get('recent', '[]')); return Array.isArray(v) ? v : []; } catch { return []; }
 }
 function saveRecent(list) { store.set('recent', JSON.stringify(list.slice(0, 12))); }
-function addRecent(peer, pw, token) {
-  const list = recentList().filter(r => r.peer !== peer);
+function sameRecent(r, peer, server) { return r.peer === peer && (r.server || '') === (server || ''); }
+function addRecent(peer, pw, token, server, skey) {
+  const list = recentList().filter(r => !sameRecent(r, peer, server));
   const e = { peer, t: Date.now() };
   if (pw) e.pw = pw;
   if (token) e.token = token;
+  if (server) { e.server = server; if (skey) e.skey = skey; }
   list.unshift(e);
   saveRecent(list);
 }
@@ -52,20 +54,22 @@ function renderRecent() {
   for (const r of list) {
     const row = document.createElement('div');
     row.className = 'rc';
-    row.title = '填入 ' + r.peer;
+    row.title = '填入 ' + r.peer + (r.server ? '（' + r.server + '）' : '');
     const b = document.createElement('b'); b.textContent = r.peer;
     const sm = document.createElement('small'); sm.textContent = ago(r.t || 0);
     const x = document.createElement('button'); x.type = 'button'; x.textContent = '×'; x.title = '删除';
     x.addEventListener('click', ev => {
       ev.stopPropagation();
-      saveRecent(recentList().filter(i => i.peer !== r.peer));
+      saveRecent(recentList().filter(i => !sameRecent(i, r.peer, r.server)));
       renderRecent();
     });
+    if (r.server && cfg.userServer) { const k = document.createElement('small'); k.textContent = r.server; k.className = 'rk'; row.append(k); }
     if (r.pw) { const k = document.createElement('small'); k.textContent = '已存密码'; k.className = 'rk'; row.append(k); }
     row.addEventListener('click', () => {
       $('peer').value = r.peer;
       $('pw').value = r.pw || '';
       if (r.token) $('token').value = r.token;
+      if (cfg.userServer) { $('server').value = r.server || ''; $('skey').value = r.skey || ''; }
       if (r.pw) connect(); else $('pw').focus();
     });
     row.prepend(b);
@@ -116,6 +120,10 @@ async function init() {
   $('tokenRow').hidden = cfg.hasToken && !store.get('token', '');
   $('tokenHint').textContent = cfg.hasToken ? '留空则用服务器默认配对凭据' : '与被控端「设置 → 网络」一致';
   $('advToggle').hidden = !cfg.hasToken;
+  $('serverRow').hidden = !cfg.userServer;
+  $('server').placeholder = cfg.hasServer ? '留空用本网关默认的服务器' : '例如 rd.example.com:9528';
+  $('server').value = store.get('server', '');
+  $('skey').value = store.get('skey', '');
   $('peer').value = store.get('peer', '');
   $('token').value = store.get('token', '');
   $('remember').checked = store.get('remember', '1') === '1';
@@ -129,6 +137,7 @@ async function init() {
   renderRecent();
   eye($('pwEye'), $('pw'));
   eye($('tokenEye'), $('token'));
+  eye($('skeyEye'), $('skey'));
   $('advToggle').addEventListener('click', () => { $('tokenRow').hidden = !$('tokenRow').hidden; });
   $('form').addEventListener('submit', ev => { ev.preventDefault(); connect(); });
   if (!window.isSecureContext) {
@@ -139,6 +148,7 @@ async function init() {
   if (h.get('id') || h.get('addr')) $('peer').value = h.get('id') || h.get('addr');
   if (h.get('pw')) $('pw').value = h.get('pw');
   if (h.get('token')) $('token').value = h.get('token');
+  if (h.get('server')) $('server').value = h.get('server');
   if (h.get('auto')) { history.replaceState(null, '', location.pathname); connect(); }
 }
 
@@ -148,21 +158,27 @@ async function connect() {
   const token = $('token').value.trim();
   if (!peer) { setMsg('请填写对方 ID', true); return; }
   if (!pw) { setMsg('请填写对方密码', true); return; }
+  const server = cfg.userServer ? $('server').value.trim() : '';
+  const skey = cfg.userServer ? $('skey').value.trim() : '';
+  if (cfg.userServer && !cfg.hasServer && !server && !isIP(peer)) { setMsg('请填写中继服务器', true); return; }
   store.set('peer', peer);
   store.set('token', token);
+  if (server && !token && !isIP(peer)) { $('tokenRow').hidden = false; setMsg('用自己的中继服务器时，请填写配对凭据', true); return; }
+  if (cfg.userServer) { store.set('server', server); store.set('skey', $('remember').checked ? skey : ''); }
   $('go').disabled = true;
   setMsg('正在连接…');
   const audio = new RemoteAudio(); // inside the click, so it may play
   const s = new Session(wsURL());
   s.onStage = t => setMsg(t);
   const target = isIP(peer) ? { addr: peer } : { id: peer.replace(/\s+/g, ''), token };
+  if (server && !target.addr) { target.server = server; target.key = skey; }
   try {
     const via = await s.open(target);
     setMsg('已找到对方，正在验证密码…');
     await s.handshake(pw, { name: '浏览器' }, () => setMsg('等待对方接受连接…（30 秒内）'));
     $('pw').value = '';
     store.set('remember', $('remember').checked ? '1' : '0');
-    addRecent(peer, $('remember').checked ? pw : '', token);
+    addRecent(peer, $('remember').checked ? pw : '', token, target.server || '', $('remember').checked ? skey : '');
     renderRecent();
     startView(s, via, audio);
   } catch (e) {
