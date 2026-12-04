@@ -46,18 +46,42 @@ type Config struct {
 	Self          string // "auto", "true", "false"
 	CheckInterval time.Duration
 	InsecureTLS   bool
+
+	// [web] browser controller (v1.3)
+	WebEnable      bool
+	WebListen      string
+	WebTLSCert     string
+	WebTLSKey      string
+	WebToken       string
+	WebAllowLAN    bool
+	WebMaxSessions int
+	WebP2P         bool
+	WebSTUN        []string
+	WebP2PTimeout  time.Duration
+	WebOrigins     []string
+	WebPage        bool
 }
+
+// DefaultWebSTUN: public STUN servers the gateway asks for its own public
+// address (a cloud VM sits behind a 1:1 NAT), so P2P to hosts can work.
+var DefaultWebSTUN = []string{"stun:stun.miwifi.com:3478", "stun:stun.chat.bilibili.com:3478"}
 
 // Default is the configuration without a file: exactly the old mxpyrd-relay.
 func Default() Config {
 	return Config{
-		Listen:        ":9528",
-		Role:          RoleAll,
-		DataFile:      "mxpyrd-ids.json",
-		AllowLegacy:   true,
-		PairTimeout:   20 * time.Second,
-		Self:          "auto",
-		CheckInterval: 5 * time.Second,
+		Listen:         ":9528",
+		Role:           RoleAll,
+		DataFile:       "mxpyrd-ids.json",
+		AllowLegacy:    true,
+		PairTimeout:    20 * time.Second,
+		Self:           "auto",
+		CheckInterval:  5 * time.Second,
+		WebListen:      ":9529",
+		WebMaxSessions: 20,
+		WebP2P:         true,
+		WebSTUN:        DefaultWebSTUN,
+		WebP2PTimeout:  6 * time.Second,
+		WebPage:        true,
 	}
 }
 
@@ -169,6 +193,40 @@ func (c *Config) set(section, k, v string) error {
 		c.CheckInterval, err = dur()
 	case "relay.insecure_tls":
 		c.InsecureTLS, err = b()
+	case "web.enable":
+		c.WebEnable, err = b()
+	case "web.listen":
+		c.WebListen = v
+	case "web.tls_cert":
+		c.WebTLSCert = v
+	case "web.tls_key":
+		c.WebTLSKey = v
+	case "web.token":
+		c.WebToken = v
+	case "web.allow_lan":
+		c.WebAllowLAN, err = b()
+	case "web.max_sessions":
+		c.WebMaxSessions, err = strconv.Atoi(v)
+	case "web.p2p":
+		c.WebP2P, err = b()
+	case "web.stun":
+		c.WebSTUN = nil
+		for _, u := range SplitList(v) {
+			if strings.EqualFold(u, "off") {
+				c.WebSTUN = nil
+				break
+			}
+			if !strings.HasPrefix(strings.ToLower(u), "stun:") {
+				u = "stun:" + u
+			}
+			c.WebSTUN = append(c.WebSTUN, u)
+		}
+	case "web.p2p_timeout":
+		c.WebP2PTimeout, err = dur()
+	case "web.allow_origins":
+		c.WebOrigins = SplitList(v)
+	case "web.page":
+		c.WebPage, err = b()
 	default:
 		return fmt.Errorf("未知的配置项")
 	}
@@ -233,6 +291,20 @@ func (c Config) Validate() error {
 	}
 	if c.CheckInterval < time.Second {
 		return fmt.Errorf("check_interval 不能小于 1 秒")
+	}
+	if c.WebEnable {
+		if c.Role == RoleRelay {
+			return fmt.Errorf("[web] 网页控制要开在 ID 服务器上（role = all 或 id），中继节点不能开")
+		}
+		if (c.WebTLSCert == "") != (c.WebTLSKey == "") {
+			return fmt.Errorf("[web] tls_cert 和 tls_key 要同时设置")
+		}
+		if c.WebToken != "" && (len(c.WebToken) < 16 || len(c.WebToken) > 256) {
+			return fmt.Errorf("[web] token 是 16 到 256 个字符的配对凭据")
+		}
+		if c.WebMaxSessions < 0 {
+			return fmt.Errorf("[web] max_sessions 不能为负数")
+		}
 	}
 	if c.DataFile == "" && c.Role != RoleRelay {
 		return fmt.Errorf("[id] data_file 不能为空")

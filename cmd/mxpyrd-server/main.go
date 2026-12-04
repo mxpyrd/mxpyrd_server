@@ -35,6 +35,7 @@ import (
 	"mxpyrd/internal/conf"
 	"mxpyrd/internal/registry"
 	"mxpyrd/internal/transport"
+	"mxpyrd/internal/web"
 )
 
 var version = "dev"
@@ -69,11 +70,24 @@ func main() {
 	quiet := flag.Bool("quiet", false, "不输出连接日志")
 	role := flag.String("role", "", "角色：all / id / relay")
 	showVersion := flag.Bool("version", false, "显示版本")
+	exportWeb := flag.String("export-web", "", "把网页控制的页面文件导出到这个目录后退出（网页放到别处时用，改其中 gateway.js 的网关地址）")
 	listIDs := flag.Bool("ids", false, "列出已分配的 ID 后退出")
 	releaseID := flag.String("release", "", "释放一个 ID 后退出（重装系统后让该电脑重新用原 ID）；请先停止服务")
 	checkNodes := flag.Bool("check", false, "检查配置和各中继节点后退出")
 	genSecret := flag.Bool("gen-secret", false, "生成一个随机 secret 后退出")
 	flag.Parse()
+	if *exportWeb != "" {
+		files, err := web.Export(*exportWeb)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "导出网页失败:", err)
+			os.Exit(1)
+		}
+		for _, f := range files {
+			fmt.Println(f)
+		}
+		fmt.Println("已导出。把这些文件放到任意 HTTPS 网站，改 gateway.js 里的网关地址，并在网关 [web] allow_origins 里写上该网站地址。")
+		os.Exit(0)
+	}
 
 	if *showVersion {
 		fmt.Println("mxpyrd-server", version)
@@ -272,6 +286,9 @@ func main() {
 			}
 		}()
 	}
+	if cfg.WebEnable {
+		startWeb(cfg, scheme, logger)
+	}
 	go func() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
@@ -300,4 +317,42 @@ func capOf(max int) string {
 		return "不限"
 	}
 	return fmt.Sprint(max)
+}
+
+// startWeb runs the browser controller ([web]) beside the ID service. It
+// reaches hosts through this very process, as a desktop viewer would.
+func startWeb(cfg conf.Config, scheme string, logger *log.Logger) {
+	_, port, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		logger.Fatalf("[web]: cannot read port of listen %q: %v", cfg.Listen, err)
+	}
+	server := net.JoinHostPort("127.0.0.1", port)
+	if scheme == "tls" {
+		server = "tls://" + server
+	}
+	dir := filepath.Dir(cfg.DataFile)
+	gw := web.New(web.Options{
+		Listen:       cfg.WebListen,
+		CertFile:     cfg.WebTLSCert,
+		KeyFile:      cfg.WebTLSKey,
+		CertDir:      dir,
+		Server:       server,
+		InsecureTLS:  true, // our own listener on loopback
+		AccessKey:    cfg.AccessKey,
+		Token:        cfg.WebToken,
+		AllowLAN:     cfg.WebAllowLAN,
+		P2P:          cfg.WebP2P,
+		STUN:         cfg.WebSTUN,
+		P2PTimeout:   cfg.WebP2PTimeout,
+		AllowOrigins: cfg.WebOrigins,
+		NoPage:       !cfg.WebPage,
+		MaxSessions:  cfg.WebMaxSessions,
+		Version:      version,
+		Logf:         logger.Printf,
+	})
+	go func() {
+		if err := gw.ListenAndServe(); err != nil {
+			logger.Fatalf("[web]: %v", err)
+		}
+	}()
 }

@@ -13,8 +13,23 @@
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| 1.3.0 | 2026-12-03 | 网页控制（WEB 主控）：浏览器直接控制电脑，P2P 优先、H.264/JPEG 画面、声音、最近连接。 |
+| 1.2.0 | 2026-11-30 | 随客户端改名「墨雪飘影远程」，程序改名 mxpyrd-server，不兼容旧版。 |
 | 1.1.0 | 2026-11-27 | 准入密钥：设 `[server] access_key` 后，客户端必须填同一个服务器密钥才能上线、连接和用中转；`allow_no_key` 过渡开关。协议代码同步 mxpy_rd v1.26.0。 |
 | 1.0.0 | 2026-11-25 | 第一版：从 mxpyrd-relay v1.21.0 拆出；配置文件；ID 分配与设备绑定；ID / 中转角色分离；中转负载均衡。 |
+
+### 1.3.0（2026-12-03）
+
+- **网页控制（WEB 主控）**：`[web] enable = true` 后，浏览器打开 `https://服务器:9529` 就能控制电脑，不用装控制端；被控端不用改、不用升级。
+- 网页填对方 ID、密码（和配对凭据，可在 `[web] token` 设服务器默认值）。服务器替浏览器找到被控端，之后只原样转发字节；密码握手和 AES-256-GCM 加密都在浏览器里做，服务器看不到密码和画面。
+- 网关先和被控端 P2P 打洞直连，不通再走中转（`[web] p2p`、`p2p_timeout`、`stun`）；状态栏显示「P2P 直连」或「服务器中转」。`allow_lan = true` 时还可填局域网 IP（只允许私有地址）。
+- 画面：浏览器支持 WebCodecs 时用 H.264（显卡解码），否则 JPEG；默认 60 帧，帧率和码率上限可选。鼠标、滚轮、键盘（全屏时可捕获 Win、Alt+Tab）、剪贴板文字、Ctrl+Alt+Del、多屏切换；被控端开了「连接需确认」时会等待对方接受；显示被控端锁屏、显示器关闭、抓屏失败等状态。
+- 远程声音：播放被控端声音（Opus，WebCodecs 解码），工具栏「声音」开关，提示对方禁止、无设备或不支持；浏览器暂停声音时点一下画面即可播放。
+- 最近连接保存在本浏览器，可选记住密码和配对凭据，点一下直接连接。
+- 不动也不会断开：保活心跳放在 Worker 里，标签页在后台照常发送；关闭或离开页面时立刻通知被控端断开。
+- 浏览器只在 HTTPS 下开放解码和加密，所以网页总是 HTTPS。没配证书时自动生成自签名证书（与 ID 数据库同目录 `mxpyrd-web-cert.pem`），第一次访问点「继续访问」，或在网页底部下载证书导入系统信任。
+- 网页和网关可以分开放：`-export-web` 导出页面，`gateway.js` 填网关地址，网关 `[web] allow_origins` 放行该网站，`page = false` 只做网关。
+- 暂不支持：文件传输、UDP 画面、H.265/AV1、真彩 4:4:4。
 
 ### 1.2.0（2026-11-30）
 
@@ -118,6 +133,66 @@ allow_no_key = false
 
 旧客户端不认识这个密钥。升级过渡期可以先设 `allow_no_key = true`：不带密钥的照样放行，填错的仍然拒绝；都升级后再改回 `false`。只做中转的节点（`role = relay`）不用设，中转凭证由 ID 服务器签发。
 
+### 网页控制
+
+在配置文件加：
+
+```ini
+[web]
+enable = true
+listen = :9529
+; 有域名证书就填，不填自动生成自签名证书
+tls_cert =
+tls_key =
+; 默认配对凭据（可不填，网页上填）
+token =
+allow_lan = false
+max_sessions = 20
+; 先 P2P 打洞直连，不通再走中转
+p2p = true
+p2p_timeout = 6s
+```
+
+防火墙放行 TCP 9529（开 P2P 时安全组还要允许 UDP 出入），浏览器打开 `https://服务器地址:9529`。`role = relay` 的中转节点不能开网页控制。
+
+### 网页和网关分开放（静态页面放到别的网站）
+
+默认网关自己提供页面，一个地址就够了。想把页面放到已有网站、CDN 或对象存储，网关只负责连接时：
+
+1. 导出页面文件（导出后程序直接退出）：
+
+   ```
+   mxpyrd-server -export-web ./web
+   ```
+
+   得到 `index.html`、`app.js`、`session.js`、`audio.js`、`keymap.js`、`dropdown.js`、`gateway.js`。
+2. 改 `gateway.js` 里的网关地址：
+
+   ```js
+   window.MXPYRD_GATEWAY = 'https://gw.example.com:9529';
+   ```
+
+   留空表示页面和网关同一地址。
+3. 把整个目录放到任意 **HTTPS** 网站（浏览器只在 HTTPS 下开放解码和加密），例如 `https://rd.example.com/`。
+4. 网关配置放行这个网站，并按需关闭网关自带的页面：
+
+   ```ini
+   [web]
+   enable = true
+   ; 放页面的网站地址，含 https://，多个用逗号分隔
+   allow_origins = https://rd.example.com
+   ; false = 网关不再提供页面，只提供连接
+   page = false
+   tls_cert = /etc/mxpyrd/gw.pem
+   tls_key = /etc/mxpyrd/gw.key
+   ```
+
+注意：
+
+- 页面和网关不同地址时，网关**必须用浏览器信任的证书**（例如 Let's Encrypt）。自签名证书在这种情况下不会弹出「继续访问」，浏览器会直接连不上。
+- `allow_origins` 没写对（多了路径、少了 `https://`、端口不一致）时，浏览器会连不上网关。
+- 升级服务端后要重新导出一次页面，旧页面和新网关可能不兼容。
+
 ### TLS
 
 `[server]` 里同时填 `tls_cert` 和 `tls_key`，客户端地址写 `tls://abc.com:9528`。中转节点开了 TLS 时，`nodes` 里也要写 `tls://`。
@@ -165,6 +240,7 @@ mxpyrd-server -check        检查配置和各中继节点
 mxpyrd-server -ids          列出已分配的 ID
 mxpyrd-server -release ID   释放 ID（请先停止服务）
 mxpyrd-server -gen-secret   生成随机 secret
+mxpyrd-server -export-web 目录  导出网页控制的页面文件后退出
 mxpyrd-server -version
 ```
 
@@ -179,6 +255,7 @@ mxpyrd-server -version
 | `internal/registry` | ID 数据库（JSON 文件） |
 | `internal/balance` | 中转节点健康检查与负载选择 |
 | `internal/transport`、`internal/dgram` | 协议代码，从 mxpy_rd 客户端同步（来源见 `internal/TRANSPORT_SOURCE`），保证双方协议一致 |
+| `internal/web` | 网页控制：网关、自签名证书、页面文件（`static/`，编译时嵌入程序） |
 | `internal/e2e` | 端到端测试 |
 | `scripts/sync-transport.sh` | 从 mxpy_rd 仓库同步协议代码 |
 | `.ide/Dockerfile` | CNB 云开发环境（Go 1.26.11） |

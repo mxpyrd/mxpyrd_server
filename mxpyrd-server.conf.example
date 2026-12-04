@@ -57,3 +57,33 @@ self = auto
 check_interval = 5s
 ; 节点用自签名证书时设为 true（只建议测试用）
 insecure_tls = false
+
+[web]
+; 网页控制（v1.3.0 起）：用浏览器控制电脑，不用装控制端。被控端不用改。
+; 浏览器只在 HTTPS 页面开放硬件解码和加密，所以网页总是 HTTPS。
+; 密码只在浏览器里用于端到端加密，服务器只转发加密后的数据，看不到密码和画面。
+enable = false
+; 网页端口，浏览器打开 https://服务器地址:9529
+listen = :9529
+; 证书和私钥（PEM）。都不填时自动生成自签名证书（与 ID 数据库同目录），
+; 浏览器第一次会提示不安全，点「继续访问」即可；或在网页下方下载证书导入系统信任。
+tls_cert =
+tls_key =
+; 默认配对凭据：网页上不填时使用。留空则网页上必须填写，与被控端「设置 → 网络」一致。
+token =
+; true = 网页上可以填局域网 IP（由服务器去连，只允许私有地址）
+allow_lan = false
+; 同时在线的网页连接上限
+max_sessions = 20
+; true = 先由服务器和被控端 UDP 打洞直连（P2P），不通再走中转
+p2p = true
+; P2P 打洞最多等多久，超时改走中转
+p2p_timeout = 6s
+; 服务器向这些 STUN 查询自己的公网地址（云服务器在 NAT 后面时需要），逗号分隔；off 关闭
+stun = stun.miwifi.com:3478, stun.chat.bilibili.com:3478
+; 网页放在别的网站时，写上那个网站的地址（含 https://，逗号分隔），否则浏览器连不上网关。
+; 页面文件用 mxpyrd-server -export-web 目录 导出，改其中 gateway.js 的网关地址。
+; 注意：网页和网关不同地址时，网关要用浏览器信任的证书（自签名证书不会弹「继续访问」）。
+allow_origins =
+; false = 网关不提供页面，只提供连接（网页只放在别处时用）
+page = true
